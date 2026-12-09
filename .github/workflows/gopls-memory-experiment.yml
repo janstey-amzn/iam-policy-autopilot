@@ -61,12 +61,19 @@ jobs:
       run: |
         (
           peak=0
+          reported=0
           while sleep 20; do
             avail=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
             gopls=$(ps -C gopls -o rss= | awk '{s+=$1} END {print int(s/1024)}')
             xtask=$(ps -C xtask -o rss= | awk '{s+=$1} END {print int(s/1024)}')
             if [ "$gopls" -gt "$peak" ]; then peak=$gopls; fi
+            echo "$peak" > /tmp/gopls_peak
             echo "MEM $(date -u +%H:%M:%S) avail=${avail}MB gopls=${gopls}MB xtask=${xtask}MB gopls_peak=${peak}MB"
+            gb=$(( gopls / 2048 * 2 ))
+            if [ "$gb" -gt "$reported" ]; then
+              reported=$gb
+              echo "::notice title=${{ matrix.variant }}::gopls passed ${gb} GB at $(date -u +%H:%M:%S) (MemAvailable ${avail} MB)"
+            fi
           done
         ) &
         SAMPLER=$!
@@ -79,7 +86,9 @@ jobs:
           --pretty
         status=$?
         kill $SAMPLER
-        echo "RESULT variant=${{ matrix.variant }} status=$status minutes=$(( ($(date +%s) - start) / 60 ))"
+        result="status=$status minutes=$(( ($(date +%s) - start) / 60 )) gopls_peak=$(cat /tmp/gopls_peak 2>/dev/null)MB"
+        echo "RESULT variant=${{ matrix.variant }} $result"
+        echo "::notice title=${{ matrix.variant }} result::$result"
         exit $status
 
     - name: Compare model with committed copy
