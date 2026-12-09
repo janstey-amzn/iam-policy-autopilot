@@ -1,0 +1,92 @@
+name: gopls memory experiment
+
+# Temporary: compares peak memory of the Terraform model build (gopls) under
+# different gopls settings. Not intended for upstream.
+
+on:
+  push:
+    branches: [gopls-memory-experiment]
+  workflow_dispatch:
+
+jobs:
+  build_model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, gomemlimit, no-analyses, no-analyses-gomemlimit]
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+        fetch-depth: 0
+
+    - name: Install Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: '1.27'
+        cache-dependency-path: iam-policy-autopilot-policy-generation/resources/config/terraform/terraform-provider-aws/go.mod
+
+    - name: Install gopls
+      run: |
+        go install golang.org/x/tools/gopls@latest
+        echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Build xtask
+      run: cargo build -p xtask
+
+    - name: Configure variant
+      run: |
+        gopls version
+        nproc
+        free -m
+        case "${{ matrix.variant }}" in
+          *no-analyses*)
+            SETTINGS=$(gopls api-json | jq -c '{analyses: ([.Analyzers[].Name] | map({(.): false}) | add), vulncheck: "Off"}')
+            test "$(echo "$SETTINGS" | jq '.analyses | length')" -gt 0
+            echo "IAM_POLICY_AUTOPILOT_GOPLS_SETTINGS=$SETTINGS" >> "$GITHUB_ENV"
+            ;;
+        esac
+        case "${{ matrix.variant }}" in
+          *gomemlimit*) echo "GOMEMLIMIT=10GiB" >> "$GITHUB_ENV" ;;
+        esac
+
+    - name: Build Terraform model (with memory sampling)
+      run: |
+        (
+          peak=0
+          while sleep 20; do
+            avail=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+            gopls=$(ps -C gopls -o rss= | awk '{s+=$1} END {print int(s/1024)}')
+            xtask=$(ps -C xtask -o rss= | awk '{s+=$1} END {print int(s/1024)}')
+            if [ "$gopls" -gt "$peak" ]; then peak=$gopls; fi
+            echo "MEM $(date -u +%H:%M:%S) avail=${avail}MB gopls=${gopls}MB xtask=${xtask}MB gopls_peak=${peak}MB"
+          done
+        ) &
+        SAMPLER=$!
+        start=$(date +%s)
+        set +e
+        ./target/debug/xtask build-terraform-model \
+          --crud-map iam-policy-autopilot-policy-generation/resources/config/terraform/terraform-crud-map.json \
+          --terraform-provider-aws-root iam-policy-autopilot-policy-generation/resources/config/terraform/terraform-provider-aws \
+          --output /tmp/terraform-model.json \
+          --pretty
+        status=$?
+        kill $SAMPLER
+        echo "RESULT variant=${{ matrix.variant }} status=$status minutes=$(( ($(date +%s) - start) / 60 ))"
+        exit $status
+
+    - name: Compare model with committed copy
+      run: |
+        if cmp -s /tmp/terraform-model.json iam-policy-autopilot-policy-generation/resources/config/terraform/terraform-model.json; then
+          echo "Model identical to committed copy"
+        else
+          echo "Model differs from committed copy"
+          diff <(jq -S . iam-policy-autopilot-policy-generation/resources/config/terraform/terraform-model.json) <(jq -S . /tmp/terraform-model.json) | head -50
+        fi

@@ -17,6 +17,21 @@ impl LspServerConfig for GoplsConfig {
     fn language_id(&self) -> &'static str {
         "go"
     }
+
+    /// Settings from `IAM_POLICY_AUTOPILOT_GOPLS_SETTINGS` (a JSON object), if set.
+    fn initialization_options(&self) -> Option<serde_json::Value> {
+        let raw = std::env::var("IAM_POLICY_AUTOPILOT_GOPLS_SETTINGS").ok()?;
+        match serde_json::from_str(&raw) {
+            Ok(value) => {
+                log::info!("gopls initializationOptions: {value}");
+                Some(value)
+            }
+            Err(e) => {
+                log::warn!("Ignoring invalid IAM_POLICY_AUTOPILOT_GOPLS_SETTINGS: {e}");
+                None
+            }
+        }
+    }
 }
 
 /// Convenience type alias for a gopls LSP client.

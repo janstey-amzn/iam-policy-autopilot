@@ -51,6 +51,11 @@ pub trait LspServerConfig {
     /// LSP language identifier (e.g., "python", "go").
     fn language_id(&self) -> &'static str;
 
+    /// Server-specific settings sent as `initializationOptions`.
+    fn initialization_options(&self) -> Option<serde_json::Value> {
+        None
+    }
+
     /// Check if the server binary is available in PATH.
     fn is_available(&self) -> bool {
         which::which(self.binary_name()).is_ok()
@@ -293,6 +298,7 @@ impl<C: LspServerConfig> LspClient<C> {
             process_id: Some(std::process::id()),
             root_uri: Some(workspace_uri.clone()),
             capabilities: options.capabilities.clone().unwrap_or_default(),
+            initialization_options: config.initialization_options(),
             workspace_folders: Some(vec![lsp_types::WorkspaceFolder {
                 uri: workspace_uri,
                 name: workspace_root
