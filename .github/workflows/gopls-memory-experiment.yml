@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, gomemlimit, no-analyses, no-analyses-gomemlimit]
+        variant: [gomemlimit-run1, gomemlimit-run2]
     steps:
     - uses: actions/checkout@v7
       with:
@@ -44,6 +44,7 @@ jobs:
     - name: Configure variant
       run: |
         gopls version
+        echo "::notice title=${{ matrix.variant }} gopls::$(gopls version | head -1)"
         nproc
         free -m
         case "${{ matrix.variant }}" in
@@ -93,9 +94,13 @@ jobs:
 
     - name: Compare model with committed copy
       run: |
-        if cmp -s /tmp/terraform-model.json iam-policy-autopilot-policy-generation/resources/config/terraform/terraform-model.json; then
-          echo "Model identical to committed copy"
-        else
-          echo "Model differs from committed copy"
-          diff <(jq -S . iam-policy-autopilot-policy-generation/resources/config/terraform/terraform-model.json) <(jq -S . /tmp/terraform-model.json) | head -50
-        fi
+        committed=iam-policy-autopilot-policy-generation/resources/config/terraform/terraform-model.json
+        new_hash=$(jq -S -c . /tmp/terraform-model.json | sha256sum | cut -c1-16)
+        old_hash=$(jq -S -c . "$committed" | sha256sum | cut -c1-16)
+        d=$(diff <(jq -S . "$committed") <(jq -S . /tmp/terraform-model.json) || true)
+        added=$(printf '%s\n' "$d" | grep -c '^>' || true)
+        removed=$(printf '%s\n' "$d" | grep -c '^<' || true)
+        count='[.. | objects | select(has("operation"))] | length'
+        ops_new=$(jq "$count" /tmp/terraform-model.json)
+        ops_old=$(jq "$count" "$committed")
+        echo "::notice title=${{ matrix.variant }} model::model_hash=$new_hash committed_hash=$old_hash operations=$ops_new committed_operations=$ops_old lines_added=$added lines_removed=$removed"
